@@ -3,10 +3,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
-import httpx
-
 from aegisroute.config import ProxySettings
-from aegisroute.providers import BaseProvider, ProviderError, build_provider
+from aegisroute.providers import ProviderError, call_litellm
 from aegisroute.schemas import ChatCompletionRequest, ChatCompletionResponse, ModelInfo
 
 
@@ -17,13 +15,10 @@ class RouteTarget:
 
 
 class ProxyRouter:
-    """Routes OpenAI chat requests across configured providers with retries and fallback."""
+    """Routes OpenAI chat requests across configured providers via LiteLLM with retries and fallback."""
 
     def __init__(self, settings: ProxySettings) -> None:
         self.settings = settings
-        self.providers: dict[str, BaseProvider] = {
-            name: build_provider(cfg) for name, cfg in settings.providers.items()
-        }
 
     def list_models(self) -> list[ModelInfo]:
         models: list[ModelInfo] = []
@@ -52,7 +47,7 @@ class ProxyRouter:
 
         if "/" in requested and not requested.startswith("@cf/"):
             prefix, model_id = requested.split("/", 1)
-            if prefix in self.providers:
+            if prefix in self.settings.providers:
                 targets.append(RouteTarget(prefix, model_id))
             else:
                 raise ProviderError(
@@ -63,7 +58,7 @@ class ProxyRouter:
                 )
         else:
             matched_provider = self._infer_provider(requested)
-            if matched_provider and matched_provider in self.providers:
+            if matched_provider and matched_provider in self.settings.providers:
                 targets.append(RouteTarget(matched_provider, requested))
             else:
                 raise ProviderError(
@@ -94,27 +89,27 @@ class ProxyRouter:
         if lower.startswith(("gpt-", "o1", "o3", "o4")):
             return "openai"
         if lower.startswith(("llama", "mixtral", "gemma", "qwen", "deepseek")):
-            return "groq" if "groq" in self.providers else None
+            return "groq" if "groq" in self.settings.providers else None
         return None
 
     async def route_chat_completion(
         self,
         request: ChatCompletionRequest,
-        client: httpx.AsyncClient,
     ) -> ChatCompletionResponse:
         targets = self.resolve_targets(request)
         last_error: ProviderError | None = None
 
         for target in targets:
-            provider = self.providers[target.provider_name]
+            config = self.settings.providers[target.provider_name]
             attempts = self.settings.max_retries + 1
 
             for attempt in range(attempts):
                 try:
-                    return await provider.chat_completion(
+                    return await call_litellm(
+                        config=config,
                         request=request,
                         model_id=target.model_id,
-                        client=client,
+                        timeout_seconds=self.settings.timeout_seconds,
                     )
                 except ProviderError as exc:
                     last_error = exc

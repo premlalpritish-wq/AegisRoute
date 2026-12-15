@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from typing import Any
 
-import httpx
 from fastapi import FastAPI, HTTPException
 
 from aegisroute.config import ProxySettings, load_settings
@@ -16,24 +14,18 @@ def create_app(settings: ProxySettings | None = None) -> FastAPI:
     resolved_settings = settings or load_settings()
     router = ProxyRouter(resolved_settings)
 
-    @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        async with httpx.AsyncClient(timeout=resolved_settings.timeout_seconds) as client:
-            app.state.http_client = client
-            app.state.router = router
-            yield
-
     app = FastAPI(
         title="AegisRoute",
-        description="Bare-minimum lightweight LLM proxy starter",
+        description="Bare-minimum LiteLLM proxy starter",
         version="0.1.0",
-        lifespan=lifespan,
     )
+    app.state.router = router
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
+            "engine": "litellm",
             "providers": resolved_settings.provider_order,
         }
 
@@ -49,7 +41,7 @@ def create_app(settings: ProxySettings | None = None) -> FastAPI:
                 detail="Streaming is not implemented in this bare-minimum starter; set stream=false.",
             )
         try:
-            return await router.route_chat_completion(request, app.state.http_client)
+            return await router.route_chat_completion(request)
         except ProviderError as exc:
             raise HTTPException(
                 status_code=exc.status_code,
